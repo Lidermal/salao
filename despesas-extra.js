@@ -75,7 +75,7 @@
                             description: isP ? `Parcela ${p.k + 1}/${r.installments}: ${r.description}` : `Custo Fixo: ${r.description} (${p.due.slice(5, 7)}/${p.due.slice(0, 4)})`,
                             amount: Number(r.amount),
                             category: isP ? CAT_PARC : 'Custos Fixos',
-                            date: `${p.due}T12:00:00Z`,
+                            date: p.due === today ? new Date().toISOString() : `${p.due}T12:00:00Z`,
                             recurring_id: r.id,
                             ref: p.ref
                         });
@@ -317,6 +317,11 @@
             Render['gerenciar-despesas']();
         },
 
+        despCat: '',
+        extFilter: '',
+        setDespCat(c) { this.despCat = (this.despCat === c) ? '' : c; Render.despesas(); },
+        setExtFilter(v) { this.extFilter = v; Render['resumo-financeiro'](); },
+
         setTab(t) { this.tab = t; Render['gerenciar-despesas'](); }
     };
 
@@ -355,11 +360,15 @@
             const top = document.getElementById('despesas-extra-top');
             if (top) top.innerHTML = alertHtml;
 
-            const cardsHtml = Object.keys(totais).map(k => `<div class="card" style="padding:1rem;text-align:center;border-bottom:3px solid ${colors[k]}"><p style="font-size:.8rem">${labels[k]}</p><div class="val" style="color:${colors[k]};font-size:1.2rem">-${U.money(totais[k])}</div></div>`).join('');
+            const selCat = DespesasExtra.despCat || '';
+            const catOf = d => totais[d.category] !== undefined ? d.category : 'Custos Variáveis';
+            const shown = selCat ? only.filter(d => catOf(d) === selCat) : only;
+            const cardsHtml = Object.keys(totais).map(k => `<div class="card" onclick="DespesasExtra.setDespCat('${k}')" style="cursor:pointer;padding:1rem;text-align:center;border-bottom:3px solid ${colors[k]};${selCat === k ? 'box-shadow:0 0 0 2px ' + colors[k] : ''}"><p style="font-size:.8rem">${labels[k]}</p><div class="val" style="color:${colors[k]};font-size:1.2rem">-${U.money(totais[k])}</div></div>`).join('');
             const list = document.getElementById('despesas-list');
             if (list) {
-                list.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:20px">${cardsHtml}</div>` +
-                    only.map(d => {
+                list.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:12px">${cardsHtml}</div>` +
+                    `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;font-size:.85rem;color:var(--muted)"><span>${selCat ? `Mostrando só <b>${labels[selCat]}</b> (${shown.length})` : `Todos os lançamentos do período (${shown.length}) — toque num card para filtrar`}</span>${selCat ? `<button class="btn-secondary" style="width:auto;padding:.4rem .9rem;font-size:.8rem" onclick="DespesasExtra.setDespCat('')"><i class="ph ph-x"></i> Limpar filtro</button>` : ''}</div>` +
+                    shown.map(d => {
                         const color = colors[d.category] || '#d32f2f';
                         return `<div class="card" style="display:flex;justify-content:space-between;align-items:center;border-left:4px solid ${color}"><div><h4>${esc(d.description)}</h4><p style="font-size:.8rem;color:var(--muted)">${esc(d.category)} • ${U.date(d.date)}</p></div><div class="val" style="color:${color}">-${U.money(d.amount)}</div></div>`;
                     }).join('');
@@ -538,10 +547,14 @@
                 <div class="card" style="text-align:center"><i class="ph ph-credit-card" style="font-size:2rem; color:#e65100"></i><p style="margin-top:5px; font-weight:bold; color:var(--muted)">Crédito</p><div class="val" style="font-size:1.2rem; color:#e65100">${U.money(sub['Cartão Crédito'])}</div></div>
                 <div class="card" style="text-align:center"><i class="ph ph-credit-card" style="font-size:2rem; color:#1565c0"></i><p style="margin-top:5px; font-weight:bold; color:var(--muted)">Débito</p><div class="val" style="font-size:1.2rem; color:#1565c0">${U.money(sub['Cartão Débito'])}</div></div>`;
 
+            const EXT = { entradas: i => i.type === 'in', saidas: i => i.type === 'out', parcelados: i => i.category === CAT_PARC, fixos: i => i.category === 'Custos Fixos', contas: i => i.category === CAT_CONTA, comissoes: i => i.category === 'Comissões' };
+            const ef = DespesasExtra.extFilter || '';
+            const exShown = ef && EXT[ef] ? extrato.filter(EXT[ef]) : extrato;
+            const efEl = document.getElementById('fc-ext-filter'); if (efEl) efEl.value = ef;
             const extratoList = document.getElementById('extrato-list');
-            if (extratoList) extratoList.innerHTML = extrato.length === 0
+            if (extratoList) extratoList.innerHTML = exShown.length === 0
                 ? `<p style="text-align:center; padding:1rem; color:var(--muted)">Sem movimentações ${active ? 'no intervalo filtrado' : 'neste período vigente'}.</p>`
-                : extrato.map(i => `
+                : exShown.map(i => `
                     <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #eee; padding:15px 0;">
                         <div style="flex:1">
                             <b style="color:${i.type === 'in' ? '#2e7d32' : '#d32f2f'}; font-size:0.75rem; text-transform:uppercase; letter-spacing:1px">${i.type === 'in' ? 'Recebimento' : 'Saída'} - ${i.category}</b>
@@ -602,6 +615,12 @@
     if (canvas) canvas.insertAdjacentHTML('beforebegin', `<div id="despesas-extra-top"></div>
         <button class="btn-secondary" data-perm="admin" style="width:auto;padding:.6rem 1.2rem;margin-bottom:1rem;border:1px solid var(--primary);color:var(--primary)" onclick="Nav.showView('gerenciar-despesas')"><i class="ph ph-list-checks"></i> Gerenciar Despesas Manuais</button>`);
 
+    const exl = document.getElementById('extrato-list');
+    if (exl) exl.insertAdjacentHTML('beforebegin', `
+        <div style="margin-bottom:10px"><select id="fc-ext-filter" onchange="DespesasExtra.setExtFilter(this.value)" style="padding:.7rem;border-radius:8px;border:1px solid var(--border);width:100%">
+            <option value="">Mostrar tudo no extrato</option><option value="entradas">Só entradas</option><option value="saidas">Só saídas</option>
+            <option value="parcelados">Só parcelados</option><option value="fixos">Só custos fixos</option><option value="contas">Só contas de consumo (água/energia)</option><option value="comissoes">Só comissões</option>
+        </select></div>`);
     const pv = document.getElementById('period-visual');
     if (pv) pv.insertAdjacentHTML('afterend', `
         <div id="fc-filter" class="card" style="margin-bottom:1rem;padding:1rem">

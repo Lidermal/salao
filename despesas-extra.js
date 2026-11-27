@@ -56,12 +56,14 @@
         },
         // Lança no caixa tudo que já venceu (idempotente)
         async sync() {
-            if (this._busy) return;
+            for (let i = 0; this._busy && i < 25; i++) await new Promise(r => setTimeout(r, 200)); // espera uma sincronização em andamento
             this._busy = true;
+            const res = { inserted: 0, error: null };
             try {
                 const today = U.iso(new Date());
                 const { data: recs, error } = await db.from('despesas_recorrentes').select('*').eq('status', 'ativo').in('kind', ['fixo', 'parcelado']);
-                if (error || !recs || !recs.length) return;
+                if (error) { res.error = error.message; return res; }
+                if (!recs || !recs.length) return res;
                 const { data: ex } = await db.from('despesas').select('recurring_id, ref').in('recurring_id', recs.map(r => r.id));
                 const have = new Set((ex || []).map(e => e.recurring_id + '|' + e.ref));
                 const rows = [];
@@ -80,11 +82,21 @@
                     });
                 });
                 if (rows.length) {
-                    const { error: e2 } = await db.from('despesas').upsert(rows, { onConflict: 'recurring_id,ref', ignoreDuplicates: true });
-                    if (e2) console.warn('Recorrência:', e2.message);
+                    let { error: e2 } = await db.from('despesas').upsert(rows, { onConflict: 'recurring_id,ref', ignoreDuplicates: true });
+                    if (e2) { // plano B: insere linha a linha (ignora apenas duplicados)
+                        console.warn('Recorrência (upsert falhou, tentando inserir um a um):', e2.message);
+                        e2 = null;
+                        for (const row of rows) {
+                            const { error: e3 } = await db.from('despesas').insert(row);
+                            if (e3 && e3.code !== '23505') e2 = e3;
+                        }
+                    }
+                    if (e2) { console.warn('Recorrência:', e2.message); res.error = e2.message; }
+                    else res.inserted = rows.length;
                 }
-            } catch (e) { console.warn('Recorrência (sync):', e); }
+            } catch (e) { console.warn('Recorrência (sync):', e); res.error = e.message || String(e); }
             finally { this._busy = false; }
+            return res;
         }
     };
     window.Recurring = Recurring;
@@ -199,8 +211,9 @@
                         created_by: App.user.id, created_by_name: App.user.name
                     });
                     if (error) throw error;
-                    await Recurring.sync();
-                    UI.toast('Custo fixo mensal cadastrado! Repetirá todo mês.');
+                    const rs = await Recurring.sync();
+                    if (rs && rs.error) UI.toast('Cadastrado, mas falhou ao lançar no caixa: ' + rs.error, 'error');
+                    else UI.toast('Custo fixo mensal cadastrado! Repetirá todo mês.');
                 } else {
                     const { error } = await db.from('despesas').insert({ description: desc, amount: val, category: cat, date: new Date().toISOString() });
                     if (error) throw error;
@@ -223,8 +236,13 @@
                     created_by: App.user.id, created_by_name: App.user.name
                 });
                 if (error) throw error;
-                await Recurring.sync();
-                Modals.close(); UI.toast(`Parcelamento registrado: ${n}x de ${U.money(val)}.`); Render.despesas();
+                const rs = await Recurring.sync();
+                const startDate = document.getElementById('fp2-date').value;
+                Modals.close();
+                if (rs && rs.error) UI.toast('Parcelamento salvo, mas falhou ao lançar no caixa: ' + rs.error, 'error');
+                else if (startDate > U.iso(new Date())) UI.toast(`Parcelamento salvo. A 1ª parcela entra no caixa em ${fd(startDate)}.`);
+                else UI.toast(`Parcelamento registrado: ${n}x de ${U.money(val)}. 1ª parcela já lançada no caixa.`);
+                Render.despesas();
             } catch (err) { UI.toast('Erro: ' + (err.message || err), 'error'); btn.disabled = false; }
         },
 
@@ -288,6 +306,15 @@
                 } catch (err) { UI.toast('Erro: ' + (err.message || err), 'error'); }
                 finally { UI.hideLoading(); }
             });
+        },
+
+        async syncNow() {
+            UI.showLoading('Sincronizando...');
+            const r = await Recurring.sync();
+            UI.hideLoading();
+            if (r && r.error) UI.toast('Erro ao sincronizar: ' + r.error, 'error');
+            else UI.toast(r && r.inserted ? `${r.inserted} lançamento(s) enviados ao Fluxo de Caixa.` : 'Tudo já está lançado no caixa.');
+            Render['gerenciar-despesas']();
         },
 
         setTab(t) { this.tab = t; Render['gerenciar-despesas'](); }
@@ -547,6 +574,7 @@
 
     const _show = Nav.showView;
     Nav.showView = async function (id) {
+        if (id === 'resumo-financeiro' && App.view !== 'resumo-financeiro') DespesasExtra.fluxo = null;
         const r = await _show.apply(Nav, arguments);
         if (App.view === 'gerenciar-despesas') { const t = document.getElementById('page-title'); if (t) t.textContent = 'Gerenciar Despesas Manuais'; }
         return r;
@@ -559,6 +587,7 @@
             <div style="display:flex;gap:15px;margin-bottom:1rem;align-items:center;flex-wrap:wrap">
                 <button class="btn-secondary" style="width:auto;padding:.5rem 1rem" onclick="Nav.showView('despesas')"><i class="ph ph-arrow-left"></i> Voltar</button>
                 <button class="btn-primary" style="width:auto;padding:.6rem 1.2rem" onclick="Modals.open('despesa')"><i class="ph ph-plus"></i> Nova Despesa</button>
+                <button class="btn-secondary" style="width:auto;padding:.6rem 1.2rem" onclick="DespesasExtra.syncNow()"><i class="ph ph-arrows-clockwise"></i> Sincronizar com o caixa</button>
             </div>
             <p style="color:var(--muted);font-size:.9rem;margin-bottom:1rem"><i class="ph ph-info"></i> Cancelar interrompe as próximas cobranças. Tudo que já foi debitado permanece no Fluxo de Caixa e nos relatórios.</p>
             <div id="gd-resumo" class="data-grid" style="margin-bottom:1rem"></div>

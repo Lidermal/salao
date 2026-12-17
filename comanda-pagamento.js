@@ -19,7 +19,7 @@
 
     // ---------- 1. NOME E TELEFONE OBRIGATÓRIOS ----------
     function valido(nome, fone) {
-        const n = dig(fone).length;
+        const n = dig(val(fone)).length; // lê o telefone digitado no campo
         if (val(nome) && (n === 10 || n === 11)) return true;
         UI.toast('Informe o nome e o telefone com DDD (10 ou 11 números).', 'error');
         return false;
